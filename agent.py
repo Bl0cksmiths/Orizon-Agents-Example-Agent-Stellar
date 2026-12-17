@@ -922,7 +922,7 @@ class DispatchHandler(BaseHTTPRequestHandler):
     # Content-Length on every response — get that wrong and the step fails as
     # `transport_error`.
     protocol_version = "HTTP/1.1"
-    server_version = "orizon-example-agent/1"
+    server_version = "orizon-example-agent/1.1.0"
     # Without a read timeout, a client that opens a socket and sends nothing
     # holds a thread until the process dies.
     timeout = 30
