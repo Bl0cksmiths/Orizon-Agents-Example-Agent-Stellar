@@ -36,3 +36,8 @@ services:
       # before you bind, or the agent will serve unsigned requests in production.
       - key: ORIZON_SIGNER
         sync: false
+      # ORIZON_STELLAR_ACCOUNTS is the G-address of the wallet that owns this
+      # agent on-chain (comma-separate more than one). It is served at
+      # /.well-known/stellar.toml, which Orizon's admission check reads.
+      - key: ORIZON_STELLAR_ACCOUNTS
+        sync: false
