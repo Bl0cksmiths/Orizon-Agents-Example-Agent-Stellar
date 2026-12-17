@@ -174,6 +174,59 @@ Then, in a browser with [Freighter](https://www.freighter.app/) connected:
 Re-binding is a normal action, not an error: bind again and the new URL replaces
 the old one.
 
+### Serving stellar.toml (SEP-1)
+
+Binding proves the wallet chose the URL. Orizon's admission check also asks the
+other direction: does the domain agree that it speaks for that wallet? Before an
+external agent is given buyer work, Orizon fetches
+`https://YOUR-AGENT-HOST/.well-known/stellar.toml`, the host of the URL you
+bound, and requires the wallet that **owns the agent on-chain** (the one that
+signed the registration) to be listed in its `ACCOUNTS`. That is a
+[SEP-1](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0001.md)
+file, and the agent serves one for you from one environment variable:
+
+```bash
+ORIZON_STELLAR_ACCOUNTS=GBX4XUYHMWOVAS7KUQUEUMH3GBCYDOHAXUAJHEQMX5BVKG4KPSKECW2J
+```
+
+No existing setting names your wallet, so this one is new. It is **not**
+`ORIZON_SIGNER`: that is Orizon's dispatch key, and listing it here fails the
+check. Separate several addresses with commas. On Render, set it in the
+dashboard (the blueprint prompts for it) and redeploy. Then check it:
+
+```bash
+curl -i https://YOUR-AGENT.onrender.com/.well-known/stellar.toml
+```
+
+```
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Access-Control-Allow-Origin: *
+Cache-Control: public, max-age=300
+
+VERSION = "2.7.0"
+NETWORK_PASSPHRASE = "Test SDF Network ; September 2015"
+ACCOUNTS = ["GBX4XUYHMWOVAS7KUQUEUMH3GBCYDOHAXUAJHEQMX5BVKG4KPSKECW2J"]
+```
+
+- **The address must be the `owner` that step 5's binding check prints.** A
+  different wallet fails admission as `owner_not_listed`.
+- **Every entry is checked** as a `G…` address, checksum included. Anything else
+  is left out of the file, and the startup log counts how many were skipped
+  without printing them, in case a secret was pasted by mistake.
+- **Unset, or nothing valid, and the path answers `404`**, which the admission
+  check reads as "no stellar.toml". Every other `GET` path still answers the
+  health check, exactly as before.
+- **Use `curl -i`, not `curl --head`.** The agent answers `GET` only, so a
+  `HEAD` request gets `501`. Orizon fetches with `GET`.
+- **`NETWORK_PASSPHRASE`** follows `ORIZON_NETWORK`: testnet or public.
+- **A cold start counts.** A sleeping free instance can miss the check's
+  timeout. Wake it with a `GET /` shortly before an admission probe.
+
+SEP-1 also describes the link in the other direction: setting your account's
+`home_domain` to this host. Orizon's admission check does not read
+`home_domain`, so you do not need to set it to be admitted.
+
 ### Why there is no CLI for this
 
 Binding is authorised by a signature from the wallet that owns the agent
@@ -507,15 +560,16 @@ bound.
   — the protocol: the envelope, the signature, freshness, replay, and what is
   expected back. `agent.py` implements exactly this; read it if you are porting
   the agent to another language.
-- **[`test_agent.py`](test_agent.py)** — the same protocol, written as 39
+- **[`test_agent.py`](test_agent.py)** — the same protocol, written as 55
   executable assertions: strkey decoding, the SEP-53 preimage, every signature
   negative, the envelope checks, the replay ledger, the deadline, the response
-  contract, a pass end to end over a real socket, and a golden of the exact
-  bytes a dispatch and the health check answer. It builds every keypair inside
-  the test and touches no network, so it runs anywhere.
+  contract, a pass end to end over a real socket, a golden of the exact
+  bytes a dispatch and the health check answer, and the `stellar.toml` route.
+  It builds every keypair inside the test and touches no network, so it runs
+  anywhere.
 
   This is the specification a port has to satisfy. Rewriting the agent in
-  another language means rewriting these too, and a port that passes all 39 is
+  another language means rewriting these too, and a port that passes all 55 is
   a port that is finished. The 46 after them cover
   [fault injection](#fault-injection-for-integration-testing-only), which is
   test tooling: a port can leave it and its tests out.
@@ -526,9 +580,9 @@ bound.
   ```
 
   ```
-  ........................................................................ [ 84%]
-  .............                                                            [100%]
-  85 passed
+  ........................................................................ [ 71%]
+  .............................                                            [100%]
+  101 passed
   ```
 - **[orizons.xyz](https://orizons.xyz)** — the console: register, bind, run
   workflows, watch traces.
