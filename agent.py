@@ -36,6 +36,9 @@ CONFIGURATION — environment variables, all optional, all safe by default
     ORIZON_PORT          Listen port when PORT is absent. Default 8787.
     ORIZON_HOST          Bind address. 0.0.0.0 on a platform, else 127.0.0.1.
     ORIZON_MAX_SKEW      Accepted clock skew on `ts`. Default 300 s.
+    ORIZON_STELLAR_ACCOUNTS  Comma-separated `G…` addresses to list in
+                         /.well-known/stellar.toml — at least the wallet that
+                         owns the agent. Unset, that path answers 404.
 
 FAULT INJECTION — integration testing only, off unless set, never for real work
 
@@ -174,6 +177,51 @@ def decode_g_address(address: str) -> bytes:
     if struct.pack("<H", binascii.crc_hqx(payload, 0)) != checksum:
         raise ValueError("checksum mismatch — the address is mistyped or truncated")
     return decoded[1:-2]
+
+
+# ── stellar.toml: proof that this domain speaks for your wallet (SEP-1) ─────
+#
+# Before Orizon gives an external agent buyer work, its admission check fetches
+# https://<your endpoint's host>/.well-known/stellar.toml and requires the
+# wallet that owns the agent on-chain in ACCOUNTS. Only validated strkeys and
+# fixed strings reach the file, so nothing from the environment is written as
+# TOML.
+STELLAR_TOML_PATH = "/.well-known/stellar.toml"
+SEP1_VERSION = "2.7.0"
+NETWORK_PASSPHRASES = {
+    "testnet": "Test SDF Network ; September 2015",
+    "public": "Public Global Stellar Network ; September 2015",
+}
+# ~60 bytes each: far under SEP-1's 100 KB and Orizon's 64 KiB read limit.
+MAX_STELLAR_ACCOUNTS = 100
+
+
+def load_stellar_accounts(environ) -> tuple[tuple[str, ...], int]:
+    """ORIZON_STELLAR_ACCOUNTS, comma-separated, as (valid G-addresses in
+    order and without repeats, how many entries were not G-addresses)."""
+    accounts: list[str] = []
+    rejected = 0
+    for entry in filter(None, (e.strip() for e in environ.get("ORIZON_STELLAR_ACCOUNTS", "").split(","))):
+        try:
+            decode_g_address(entry)
+        except ValueError:
+            rejected += 1
+            continue
+        if entry not in accounts:
+            accounts.append(entry)
+    return tuple(accounts[:MAX_STELLAR_ACCOUNTS]), rejected
+
+
+def render_stellar_toml(accounts: tuple[str, ...], network: str) -> bytes:
+    lines = [f'VERSION = "{SEP1_VERSION}"']
+    if network in NETWORK_PASSPHRASES:
+        lines.append(f'NETWORK_PASSPHRASE = "{NETWORK_PASSPHRASES[network]}"')
+    lines.append("ACCOUNTS = [" + ", ".join(f'"{a}"' for a in accounts) + "]")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+# Empty unless set, and then the route answers 404 like any absent file.
+STELLAR_ACCOUNTS, STELLAR_ACCOUNTS_REJECTED = load_stellar_accounts(os.environ)
 
 
 def sep53_message_hash(message: str) -> bytes:
@@ -886,10 +934,13 @@ class DispatchHandler(BaseHTTPRequestHandler):
         that must never reach a log file, a shipper, or a screenshot."""
         logger.debug("http %s", fmt % args)
 
-    def _respond(self, status: int, body: bytes) -> None:
+    def _respond(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8",
+                 extra_headers: dict[str, str] | None = None) -> None:
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         if FAULT is not None:
             # On every answer, so anyone curling this endpoint — or reading a
             # proxy log — sees that it is a test rig, not an agent at work.
@@ -928,7 +979,17 @@ class DispatchHandler(BaseHTTPRequestHandler):
         return b"".join(chunks)
 
     def do_GET(self) -> None:
-        """Liveness, plus the settings that are wrong most often."""
+        """Liveness, plus the settings that are wrong most often. One path is
+        the exception: the SEP-1 file, checked first so it is not answered
+        with the health JSON like every other path."""
+        if self.path.split("?", 1)[0] == STELLAR_TOML_PATH:
+            if not STELLAR_ACCOUNTS:
+                self._respond(404, json.dumps({"error": "not found"}).encode("utf-8"))
+                return
+            # SEP-1: CORS MUST be enabled, text/plain is recommended.
+            self._respond(200, render_stellar_toml(STELLAR_ACCOUNTS, EXPECTED_NETWORK), "text/plain; charset=utf-8",
+                          {"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300"})
+            return
         config = {
             "ok": True,
             "endpoint_url": ENDPOINT_URL,
@@ -1061,6 +1122,12 @@ def main() -> None:
         # be https, and the URL is inside the signed message, so an http/https
         # mismatch here makes EVERY signature fail with no other symptom.
         logger.warning("ORIZON_ENDPOINT_URL is not https — it must byte-match the URL you bound")
+
+    if STELLAR_ACCOUNTS_REJECTED:
+        # A count, never the values: a mis-pasted `S…` secret must not reach a log.
+        logger.warning(
+            "ORIZON_STELLAR_ACCOUNTS has entries that are not G-addresses (%d skipped)", STELLAR_ACCOUNTS_REJECTED
+        )
 
     server = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), DispatchHandler)
     # A dispatch in flight at shutdown fails and is not retried, which is
