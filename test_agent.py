@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -502,13 +503,20 @@ GOLDEN_DISPATCH = {
 }
 
 
-def exchange(base: str, method: str, raw: bytes | None = None, headers: dict | None = None, timeout: float = 10):
+def exchange(
+    base: str,
+    method: str,
+    raw: bytes | None = None,
+    headers: dict | None = None,
+    timeout: float = 10,
+    path: str = "/dispatch",
+):
     """One request over a fresh connection: (status, headers, body). Lower
     level than `post` because the golden pins the response headers too."""
     host, port = base.removeprefix("http://").split(":")
     connection = http.client.HTTPConnection(host, int(port), timeout=timeout)
     try:
-        connection.request(method, "/dispatch", body=raw, headers=headers or {})
+        connection.request(method, path, body=raw, headers=headers or {})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read()
     finally:
@@ -533,6 +541,115 @@ def test_golden_health_is_byte_identical(server, pinned):
         {"ok": True, "endpoint_url": OUR_URL, "network": "testnet", "signature_required": True}
     ).encode("utf-8")
     assert set(headers) == {"Server", "Date", "Content-Type", "Content-Length"}
+
+
+# ── stellar.toml: the SEP-1 file Orizon's admission check reads ─────────────
+
+
+def accounts_env(value: str) -> tuple[tuple[str, ...], int]:
+    return agent.load_stellar_accounts({"ORIZON_STELLAR_ACCOUNTS": value})
+
+
+def test_the_stellar_toml_lists_the_operators_accounts(server, monkeypatch):
+    owner, other = g_address(SigningKey.generate().verify_key), g_address(SigningKey.generate().verify_key)
+    accounts, rejected = accounts_env(f" {owner} ,{other},")
+    assert (accounts, rejected) == ((owner, other), 0)
+    monkeypatch.setattr(agent, "STELLAR_ACCOUNTS", accounts)
+
+    status, headers, answer = exchange(server, "GET", path="/.well-known/stellar.toml")
+    assert status == 200
+    # SEP-1: CORS is a MUST, text/plain a recommendation. Both are sent.
+    assert headers["Access-Control-Allow-Origin"] == "*"
+    assert headers["Content-Type"] == "text/plain; charset=utf-8"
+    assert headers["Cache-Control"] == "public, max-age=300"
+    assert set(headers) == {"Server", "Date", "Content-Type", "Content-Length", "Access-Control-Allow-Origin",
+                            "Cache-Control"}
+    data = tomllib.loads(answer.decode("utf-8"))
+    assert data == {
+        "VERSION": "2.7.0",
+        "NETWORK_PASSPHRASE": "Test SDF Network ; September 2015",
+        "ACCOUNTS": [owner, other],
+    }
+    # The admission gate's own predicate, word for word.
+    assert owner in [a.strip() for a in data["ACCOUNTS"] if isinstance(a, str)]
+
+
+def test_only_valid_g_addresses_reach_the_file(key):
+    valid = g_address(key.verify_key)
+    junk = [
+        "not-an-address",
+        valid.lower(),
+        valid[:-1] + ("A" if valid[-1] != "A" else "B"),  # a checksum failure
+        strkey(0x90, bytes(32)),  # a SECRET SEED's version byte: must never be published
+        valid + '"]\nSIGNING_KEY = "x',  # an attempt to write TOML through the variable
+    ]
+    accounts, rejected = accounts_env(",".join([*junk, valid, valid]))
+    assert accounts == (valid,), "invalid entries are dropped and a repeat is listed once"
+    assert rejected == len(junk)
+
+
+def test_the_account_list_is_capped_well_under_the_size_limits():
+    many = ",".join(g_address(SigningKey.generate().verify_key) for _ in range(agent.MAX_STELLAR_ACCOUNTS + 5))
+    accounts, _ = accounts_env(many)
+    assert len(accounts) == agent.MAX_STELLAR_ACCOUNTS
+    # SEP-1 allows 100 KB; Orizon's admission check reads at most 64 KiB.
+    assert len(agent.render_stellar_toml(accounts, "testnet")) < 64 * 1024
+
+
+def test_the_passphrase_follows_the_network_and_is_never_echoed(key):
+    accounts = (g_address(key.verify_key),)
+    public = tomllib.loads(agent.render_stellar_toml(accounts, "public").decode("utf-8"))
+    assert public["NETWORK_PASSPHRASE"] == "Public Global Stellar Network ; September 2015"
+    unknown = tomllib.loads(agent.render_stellar_toml(accounts, 'x"\nACCOUNTS = []').decode("utf-8"))
+    assert "NETWORK_PASSPHRASE" not in unknown and unknown["ACCOUNTS"] == list(accounts)
+
+
+@pytest.mark.parametrize("value", ["", "   ", ",", "not-an-address", "GAAA"])
+def test_no_valid_account_is_a_404_that_leaks_nothing(server, monkeypatch, value):
+    accounts, _ = accounts_env(value)
+    assert accounts == ()
+    monkeypatch.setattr(agent, "STELLAR_ACCOUNTS", accounts)
+    status, headers, answer = exchange(server, "GET", path="/.well-known/stellar.toml")
+    assert status == 404
+    assert answer == b'{"error": "not found"}'
+    assert "Access-Control-Allow-Origin" not in headers
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/dispatch", "/.well-known/", "/.well-known/stellar.toml/", "/stellar.toml", "/.well-known/STELLAR.TOML"],
+)
+def test_every_other_get_path_still_answers_the_health_check(server, monkeypatch, path):
+    monkeypatch.setattr(agent, "STELLAR_ACCOUNTS", (g_address(SigningKey.generate().verify_key),))
+    status, headers, answer = exchange(server, "GET", path=path)
+    assert status == 200
+    assert answer == json.dumps(
+        {"ok": True, "endpoint_url": OUR_URL, "network": "testnet", "signature_required": True}
+    ).encode("utf-8")
+    assert set(headers) == {"Server", "Date", "Content-Type", "Content-Length"}
+
+
+def test_rejected_accounts_are_counted_at_startup_never_printed(key):
+    seed_shaped = strkey(0x90, bytes(32))
+    process = subprocess.Popen(
+        [sys.executable, str(Path(agent.__file__))],
+        env={"PATH": os.environ.get("PATH", ""), "ORIZON_PORT": "0",
+             "ORIZON_STELLAR_ACCOUNTS": f"{g_address(key.verify_key)},{seed_shaped}"},
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        lines = []
+        for line in process.stderr:
+            lines.append(line)
+            if "listening on" in line:
+                break
+        output = "".join(lines)
+        assert "ORIZON_STELLAR_ACCOUNTS has entries that are not G-addresses (1 skipped)" in output, output
+        assert seed_shaped not in output, "a mis-pasted secret must never reach a log"
+    finally:
+        process.kill()
+        process.wait(timeout=5)
 
 
 # ── Fault injection: the configuration contract ─────────────────────────────
