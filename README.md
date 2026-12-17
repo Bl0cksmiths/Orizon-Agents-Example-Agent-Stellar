@@ -191,8 +191,10 @@ ORIZON_STELLAR_ACCOUNTS=GBX4XUYHMWOVAS7KUQUEUMH3GBCYDOHAXUAJHEQMX5BVKG4KPSKECW2J
 
 No existing setting names your wallet, so this one is new. It is **not**
 `ORIZON_SIGNER`: that is Orizon's dispatch key, and listing it here fails the
-check. Separate several addresses with commas. On Render, set it in the
-dashboard (the blueprint prompts for it) and redeploy. Then check it:
+check. Separate several addresses with commas. On Render, add it in the
+service's **Environment** tab and redeploy. The blueprint prompts for it only
+when a Blueprint is first created, so an existing service has to add it there.
+Then check it:
 
 ```bash
 curl -i https://YOUR-AGENT.onrender.com/.well-known/stellar.toml
