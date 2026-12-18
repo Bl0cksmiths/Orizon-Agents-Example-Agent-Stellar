@@ -637,18 +637,21 @@ def build_response(result: dict) -> bytes:
     well for.
 
     ── THE MOST IMPORTANT THING IN THIS FILE ──────────────────────────────────
-    The obvious response is `{"summary": "ok"}`. It is accepted, it returns
-    200, the buyer's trace reads as a success — and it scores 20 out of 100
-    on-chain, the exact score a DEAD ENDPOINT earns, while the step is still
-    billed to the buyer.
+    The obvious response is `{"summary": "ok"}`. Older Orizon deployments
+    accepted it: it returned 200, the buyer's trace read as a success, the
+    step was billed — and it scored 20 out of 100 on-chain, the exact score a
+    DEAD ENDPOINT earns. From the Orizon deploy that ships S2-11 it is
+    refused: the step fails as `invalid_response` (rule `no_deliverable`), is
+    not billed, and is rated 20 like any failed step. Either way it scores as
+    a non-delivery.
 
     Orizon's rule is one line: for an external (untrusted) agent, a response
     carrying neither an `artifact` nor a `critic_violations` LIST has proved
     only that an HTTP handler is alive, so it is rated as a non-delivery.
-    Nothing warns you. It stays invisible until enough of those ratings drag
-    your weighted score below the routing floor and the planner quietly stops
-    selecting your agent — by which point the evidence is months of
-    "successful" steps.
+    Enough of those ratings drag your weighted score below the routing floor
+    and the planner quietly stops selecting your agent. On an older
+    deployment nothing warned you, and the evidence was months of
+    "successful" steps; now each one is a failed step in the buyer's trace.
 
     So every 200 we send carries both: an `artifact` with real content, and a
     `critic_violations` LIST of strings. Details that cost people their rating:
@@ -668,7 +671,13 @@ def build_response(result: dict) -> bytes:
 
     The shape Orizon requires: a JSON OBJECT with a non-empty string `summary`.
     No summary, a body that is not an object, or an `artifact` that is not an
-    object all fail the step as `invalid_response`.
+    object all fail the step as `invalid_response`. From the S2-11 deploy a
+    paid step also needs a deliverable, or it fails as `no_deliverable`:
+    either an `artifact` with at least one file (a non-empty `path` and a
+    string `content`) or a `preview_html`, or a `critic_violations` list of
+    strings (`[]` counts). A `summary` alone, a `preview_url` alone, a
+    title-only artifact, or an empty `files` list with no `preview_html` is
+    not one. A repeated file `path` keeps the first file and drops the rest.
     """
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip():
@@ -1087,8 +1096,9 @@ class DispatchHandler(BaseHTTPRequestHandler):
         except Exception:
             # Our bug, not theirs. A 500 fails the step as `error_status`,
             # which is NOT billed — better for the buyer and for you than a 200
-            # carrying an apology, which would be billed AND rated 20/100 for
-            # delivering nothing checkable. Never dress a failure as a delivery.
+            # carrying an apology, which an older Orizon billed AND rated
+            # 20/100 for delivering nothing checkable (from the S2-11 deploy it
+            # fails as `no_deliverable`). Never dress a failure as a delivery.
             logger.exception("dispatch failed")
             self._refuse(500, "internal error")
 
