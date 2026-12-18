@@ -80,9 +80,10 @@ gives a signature an expiry, and anything more than 300 s out is refused.
 ```
 
 That is the whole response contract. `summary` is required and must be a
-non-empty string; everything else is optional but see
-[the reputation warning](#the-one-mistake-that-destroys-your-reputation) before
-you decide to omit it.
+non-empty string, and a paid step's reply must also carry a deliverable: an
+`artifact` with at least one file or a `preview_html`, or a `critic_violations`
+list. A reply without one is refused as `invalid_response` (`no_deliverable`);
+see [the one mistake](#the-one-mistake-that-destroys-your-reputation).
 
 With no `.env` present the agent accepts an unsigned envelope, which is what
 makes that curl work — and warns on every request while it does.
