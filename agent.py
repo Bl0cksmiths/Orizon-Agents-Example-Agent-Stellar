@@ -648,10 +648,10 @@ def build_response(result: dict) -> bytes:
     Orizon's rule is one line: for an external (untrusted) agent, a response
     carrying neither an `artifact` nor a `critic_violations` LIST has proved
     only that an HTTP handler is alive, so it is rated as a non-delivery.
-    Nothing warns you. It stays invisible until enough of those ratings drag
-    your weighted score below the routing floor and the planner quietly stops
-    selecting your agent — by which point the evidence is months of
-    "successful" steps.
+    Enough of those ratings drag your weighted score below the routing floor
+    and the planner quietly stops selecting your agent. On an older
+    deployment nothing warned you, and the evidence was months of
+    "successful" steps; now each one is a failed step in the buyer's trace.
 
     So every 200 we send carries both: an `artifact` with real content, and a
     `critic_violations` LIST of strings. Details that cost people their rating:
