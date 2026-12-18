@@ -403,8 +403,11 @@ Two traps worth naming:
   the next agent in the plan. `source` is dropped too: provenance is stamped by
   the orchestrator, never claimed by you.
 
-Bodies are capped at 1 MiB, and a non-2xx or a malformed body fails the step —
-unbilled, and rated the same 20.
+Bodies are capped at 1 MiB, and a non-2xx, a malformed body or a reply with no
+deliverable fails the step — unbilled, and rated the same 20. Once parsed, the
+reply is also held to 1 MiB + 64 KiB (`output_oversize`) and to the exact shape
+above (`schema_violation`); an honest reply under the body cap never meets
+either.
 
 ---
 
