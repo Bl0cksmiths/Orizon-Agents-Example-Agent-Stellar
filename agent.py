@@ -637,10 +637,13 @@ def build_response(result: dict) -> bytes:
     well for.
 
     ── THE MOST IMPORTANT THING IN THIS FILE ──────────────────────────────────
-    The obvious response is `{"summary": "ok"}`. It is accepted, it returns
-    200, the buyer's trace reads as a success — and it scores 20 out of 100
-    on-chain, the exact score a DEAD ENDPOINT earns, while the step is still
-    billed to the buyer.
+    The obvious response is `{"summary": "ok"}`. Older Orizon deployments
+    accepted it: it returned 200, the buyer's trace read as a success, the
+    step was billed — and it scored 20 out of 100 on-chain, the exact score a
+    DEAD ENDPOINT earns. From the Orizon deploy that ships S2-11 it is
+    refused: the step fails as `invalid_response` (rule `no_deliverable`), is
+    not billed, and is rated 20 like any failed step. Either way it scores as
+    a non-delivery.
 
     Orizon's rule is one line: for an external (untrusted) agent, a response
     carrying neither an `artifact` nor a `critic_violations` LIST has proved
