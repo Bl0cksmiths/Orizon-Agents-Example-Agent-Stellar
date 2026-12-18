@@ -671,7 +671,13 @@ def build_response(result: dict) -> bytes:
 
     The shape Orizon requires: a JSON OBJECT with a non-empty string `summary`.
     No summary, a body that is not an object, or an `artifact` that is not an
-    object all fail the step as `invalid_response`.
+    object all fail the step as `invalid_response`. From the S2-11 deploy a
+    paid step also needs a deliverable, or it fails as `no_deliverable`:
+    either an `artifact` with at least one file (a non-empty `path` and a
+    string `content`) or a `preview_html`, or a `critic_violations` list of
+    strings (`[]` counts). A `summary` alone, a `preview_url` alone, a
+    title-only artifact, or an empty `files` list with no `preview_html` is
+    not one. A repeated file `path` keeps the first file and drops the rest.
     """
     summary = result.get("summary")
     if not isinstance(summary, str) or not summary.strip():
