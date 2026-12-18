@@ -328,6 +328,23 @@ def orizon_parse(raw: object) -> dict | None:
         # Dropped WHOLE when malformed — never filtered item by item.
         if isinstance(value, list) and all(isinstance(i, str) for i in value):
             out[key] = value[: agent.MAX_NOTES]
+    # `no_deliverable` (S2-11): a paid step must carry work — an artifact with a
+    # file or a preview_html, or a critic_violations list. A refusal, not a drop.
+    kept_artifact = out.get("artifact") or {}
+    files = kept_artifact.get("files")
+    has_file = isinstance(files, list) and any(
+        isinstance(f, dict)
+        and isinstance(f.get("path"), str)
+        and f["path"].strip()
+        and isinstance(f.get("content"), str)
+        for f in files
+    )
+    if not (
+        has_file
+        or isinstance(kept_artifact.get("preview_html"), str)
+        or isinstance(out.get("critic_violations"), list)
+    ):
+        return None
     return out
 
 
@@ -347,10 +364,19 @@ def synthetic_rating(output: dict | None) -> int:
 
 
 def test_the_naive_response_scores_the_same_as_a_dead_endpoint():
-    """The failure this whole file exists to stop. It is ACCEPTED — and rated
-    identically to never answering at all, while still being billed."""
-    assert orizon_parse({"summary": "ok"}) is not None
+    """The failure this whole file exists to stop. Since S2-11 it is REFUSED
+    (`no_deliverable`): a failed step, unbilled, and rated identically to
+    never answering at all. Older deployments accepted and billed it, at the
+    same 20."""
+    assert orizon_parse({"summary": "ok"}) is None
     assert synthetic_rating(orizon_parse({"summary": "ok"})) == 20
+
+
+def test_a_title_only_or_preview_url_only_reply_delivers_nothing():
+    assert orizon_parse({"summary": "ok", "artifact": {"title": "t"}}) is None
+    assert orizon_parse({"summary": "ok", "artifact": {"files": []}}) is None
+    assert orizon_parse({"summary": "ok", "preview_url": "https://p.example/x"}) is None
+    assert orizon_parse({"summary": "ok", "critic_violations": []}) is not None
 
 
 def test_our_response_survives_the_allowlist_and_scores_well():
