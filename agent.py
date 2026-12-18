@@ -1096,8 +1096,9 @@ class DispatchHandler(BaseHTTPRequestHandler):
         except Exception:
             # Our bug, not theirs. A 500 fails the step as `error_status`,
             # which is NOT billed — better for the buyer and for you than a 200
-            # carrying an apology, which would be billed AND rated 20/100 for
-            # delivering nothing checkable. Never dress a failure as a delivery.
+            # carrying an apology, which an older Orizon billed AND rated
+            # 20/100 for delivering nothing checkable (from the S2-11 deploy it
+            # fails as `no_deliverable`). Never dress a failure as a delivery.
             logger.exception("dispatch failed")
             self._refuse(500, "internal error")
 
